@@ -1,9 +1,14 @@
 ---
 name: wechat-chat-export
-description: Locally export authorized WeChat for Windows chat history or contact lists. Use for selected conversations, dates, attachment types, or contact metadata; do not access another person's account or modify WeChat data.
+description: Locally export authorized WeChat for Windows chat history or contact lists; create, update, and use encrypted offline archives after logout or account switching. Do not access another person's account or modify WeChat data.
 ---
 
 # WeChat Chat Export
+
+For offline archive creation, updates, history, removal, or exporting after logout,
+read [references/offline-archives.md](references/offline-archives.md) first.
+Offline archive listing/export does not require onboarding, a running WeChat,
+or process-memory access. An archive request is distinct from an ordinary export.
 
 For contact-list export, read [references/contacts.md](references/contacts.md).
 Use the contact-only workflow without opening message databases, and never

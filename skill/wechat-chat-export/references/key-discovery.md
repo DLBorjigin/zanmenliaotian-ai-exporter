@@ -1,5 +1,10 @@
 # Key discovery
 
+The explicit encrypted offline-archive workflow is documented in offline-archives.md.
+It saves a DPAPI-protected random archive key and optionally encrypted image-decoding
+information; it never persists a WeChat database key. Rules below describe ordinary
+exports and probes, not the archive's opt-in encrypted persistence.
+
 Database keys and image keys are separate secrets. Authorization for one target
 database does not authorize scanning for other databases, media keys, accounts,
 or processes.

@@ -55,6 +55,12 @@ def _doctor_payload() -> dict[str, object]:
             for mode, item in AUTHORIZATION_MATRIX.items()
         },
         "network_required": False,
+        "offline_archives": {
+            "available": platform.system() == "Windows",
+            "protection": "AES-256-GCM and Windows current-user DPAPI",
+            "wechat_required_for_offline_export": False,
+            "automatic_archive_creation": False,
+        },
         "optional_network_media_download": True,
         "aes_backend_available": importlib.util.find_spec("cryptography") is not None,
         "read_only_probe_adapters": list(READ_ONLY_PROBE_ADAPTER_NAMES),
@@ -70,6 +76,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=__version__)
     sub = parser.add_subparsers(dest="command", required=True)
+    for archive_command in ('archive-create', 'archive-update', 'archive-info', 'archive-history',
+                            'archive-list', 'archive-export', 'archive-remove'):
+        sub.add_parser(archive_command, help='Encrypted local offline archive workflow.')
     doctor = sub.add_parser("doctor", help="Report runtime and authorization capabilities.")
     doctor.add_argument("--json", action="store_true", dest="as_json")
     onboard = sub.add_parser(
@@ -444,6 +453,10 @@ def _auto_plaintext_bundle(sources: dict[str, Path], snapshot_root: Path,
 
 
 def main(argv: list[str] | None = None) -> int:
+    effective = sys.argv[1:] if argv is None else argv
+    if effective and effective[0].startswith('archive-'):
+        from .archive_cli import main as archive_main
+        return archive_main(effective)
     parser = build_parser()
     sub = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
     contacts = sub.add_parser('export-contacts-auto-key', help='Export conservatively filtered local friends; mutual friendship is unverified.')
