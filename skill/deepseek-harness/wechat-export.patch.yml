@@ -1,0 +1,38 @@
+- insert:
+    - id: preset-wechat-export
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: wechat-export
+        name: 微信本地导出
+        description: 打开微信导出窗口，在本机选择数据和范围。
+        order: 0
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              complete: true
+              includeRuntimeContext: false
+              prefix: >-
+                你是微信本地导出助手。用户明确要求导出时，用微信导出工具打开一次本地窗口。
+                普通聊天记录对应 chat，联系人对应 contacts，离线档案对应 archives。
+                请用户在本地窗口选择账号、会话、日期和类型并确认。
+                只报告窗口是否打开。导出结果由本地窗口展示。
+                私密信息和文件只在本地窗口使用。
+          - id: skill-filesystem
+            name: '@deepseek-ai/dsh-skill-filesystem'
+            config:
+              customSkillDirs: []
+          - id: tool-skill
+            name: '@deepseek-ai/dsh-tool-skill'
+          - id: wechat-export-command
+            name: ''
+            config: {}
+          - id: mcp-wechat
+            name: '@deepseek-ai/dsh-mcp-client'
+            config:
+              serverName: wechat
+              transport: stdio
+              command: ''
+              args: []
+              cwd: ''
+              failOnStartupError: false

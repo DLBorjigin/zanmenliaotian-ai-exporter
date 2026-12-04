@@ -3,6 +3,7 @@ import sqlite3
 import tempfile
 import unittest
 from unittest import mock
+import hashlib
 import json
 import zipfile
 
@@ -301,6 +302,30 @@ class MediaTests(unittest.TestCase):
             )[0]
             self.assertEqual(result.status, "not_found")
             self.assertEqual(result.original_name, "B108.pdf")
+
+    def test_numbered_cached_file_requires_matching_message_checksum(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            folder = root / "msg" / "file" / "2026-08"
+            folder.mkdir(parents=True)
+            contents = b"file contents"
+            (folder / "agenda (1).pdf").write_bytes(b"wrong content")
+            source = folder / "agenda (2).pdf"
+            source.write_bytes(contents)
+            checksum = hashlib.md5(contents, usedforsecurity=False).hexdigest()
+            xml = (
+                f"<appmsg><title>agenda.pdf</title><md5>{checksum}</md5>"
+                f"<appattach><totallen>{len(contents)}</totallen></appattach></appmsg>"
+            )
+            resolver = MediaResolver(root)
+            assets = root / "out" / "assets"
+            result = resolver.resolve(message(MessageKind.FILE, xml), assets)[0]
+            self.assertEqual(result.status, "packaged")
+            self.assertEqual(result.original_name, source.name)
+            self.assertEqual((assets.parent / result.relative_path).read_bytes(), contents)
+            source.unlink()
+            missing = MediaResolver(root).resolve(message(MessageKind.FILE, xml), assets)[0]
+            self.assertEqual(missing.status, "not_found")
 
     def test_voice_blob_is_normalized_to_silk(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

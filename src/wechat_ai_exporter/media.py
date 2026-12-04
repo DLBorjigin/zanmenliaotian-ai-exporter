@@ -12,6 +12,7 @@ import sqlite3
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 
 from .chat_data import _columns, _connect, _quote, _tables
 from .models import MessageKind, NormalizedMessage
@@ -70,6 +71,14 @@ def _hash_file(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _matches_file_checksum(path: Path, size: int, checksum: str) -> bool:
+    if path.stat().st_size != size:
+        return False
+    with path.open("rb") as handle:
+        digest = hashlib.file_digest(handle, lambda: hashlib.md5(usedforsecurity=False))
+    return digest.hexdigest() == checksum
 
 
 def _safe_name(value: str, fallback: str) -> str:
@@ -362,6 +371,10 @@ class MediaResolver:
             return self._resolve_video(message, index, assets_root)
         candidates = self._candidates(message, index)
         if not candidates:
+            if message.kind == MessageKind.FILE:
+                numbered = self._resolve_numbered_file(message, index, assets_root)
+                if numbered is not None:
+                    return [numbered]
             status = "not_found" if index.last_query_complete else "index_incomplete"
             original_name = self._missing_filename_hint(message)
             return [self._status(message, status, original_name)]
@@ -390,6 +403,45 @@ class MediaResolver:
             if preview is not None:
                 records.append(preview)
         return records
+
+    def _resolve_numbered_file(self, message: NormalizedMessage, index: MediaIndex,
+                               assets_root: Path) -> AssetRecord | None:
+        # Windows WeChat may add "(1)" to a cached filename on a name collision.
+        # Match only when the message carries both size and a content checksum.
+        element = re.search(r"(?s)<appmsg(?:\s[^>]*)?>.*?</appmsg>", message.content)
+        if not element:
+            return None
+        try:
+            attachment = ET.fromstring(element.group())
+        except ET.ParseError:
+            return None
+        title = attachment.findtext("title", "").strip()
+        length = attachment.findtext("appattach/totallen", "").strip()
+        checksum = attachment.findtext("md5", "").strip().casefold()
+        if not title or not re.fullmatch(r"[0-9]{1,12}", length) or not re.fullmatch(r"[0-9a-f]{32}", checksum):
+            return None
+        size = int(length)
+        if size > self.max_asset_bytes:
+            return None
+        filename = Path(title.replace("\\", "/")).name
+        stem, suffix = Path(filename).stem.casefold(), Path(filename).suffix.casefold()
+        numbered_name = re.compile(re.escape(stem) + r"\s*\([0-9]+\)" + re.escape(suffix))
+        matches: set[Path] = set()
+        for name, paths in index.by_name.items():
+            if not numbered_name.fullmatch(name):
+                continue
+            for path in paths:
+                try:
+                    if index.authorized(path) and not path.is_symlink() and _matches_file_checksum(path, size, checksum):
+                        matches.add(path)
+                except OSError:
+                    index.last_query_complete = False
+        if not matches:
+            return None
+        ordered = sorted(matches)
+        if len(ordered) > 1 and not self._all_files_identical(ordered):
+            return self._status(message, "ambiguous_match")
+        return self._package_path(message, ordered[0], assets_root, expected_file=(size, checksum))
 
     def _resolve_video(
         self, message: NormalizedMessage, index: MediaIndex, assets_root: Path
@@ -578,7 +630,7 @@ class MediaResolver:
         return sorted(((score, path) for path, score in scores.items()), key=lambda item: (-item[0], str(item[1])))
 
     def _package_path(self, message: NormalizedMessage, source: Path,
-                      assets_root: Path) -> AssetRecord:
+                      assets_root: Path, *, expected_file: tuple[int, str] | None = None) -> AssetRecord:
         try:
             size = source.stat().st_size
         except OSError:
@@ -587,7 +639,7 @@ class MediaResolver:
             return self._status(message, "size_limit_exceeded", source.name)
         asset_dir = _asset_dir(assets_root, message)
         asset_dir.mkdir(parents=True, exist_ok=True)
-        if source.suffix.casefold() == ".dat":
+        if source.suffix.casefold() == ".dat" and expected_file is None:
             data = source.read_bytes()
             if data.startswith((V1_MAGIC, V2_MAGIC)):
                 version = "v1" if data.startswith(V1_MAGIC) else "v2"
@@ -648,6 +700,9 @@ class MediaResolver:
             return self._status(message, "unsupported_emoticon_format", source.name)
         target = asset_dir / name
         shutil.copy2(source, target)
+        if expected_file is not None and not _matches_file_checksum(target, *expected_file):
+            target.unlink()
+            return self._status(message, "file_integrity_mismatch", source.name)
         relative = target.relative_to(assets_root.parent).as_posix()
         status = "packaged"
         media_type = detected[1] if detected else None
