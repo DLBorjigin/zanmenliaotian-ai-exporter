@@ -7,12 +7,14 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import tomllib
 import urllib.request
 import zipfile
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-USER_AGENT = "wechat-ai-exporter-release-builder/1.0.7"
+VERSION = tomllib.loads((PROJECT_ROOT / "pyproject.toml").read_text("utf-8"))["project"]["version"]
+USER_AGENT = f"wechat-ai-exporter-release-builder/{VERSION}"
 
 
 def _hash(path: Path, algorithm: str = "sha256") -> str:

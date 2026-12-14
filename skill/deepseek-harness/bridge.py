@@ -85,7 +85,7 @@ class Bridge:
                 "protocolVersion": version if isinstance(version, str) and version in PROTOCOL_VERSIONS
                 else "2025-11-25",
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "wechat-local-export", "version": "1.0"},
+                "serverInfo": {"name": "wechat-local-export", "version": "1.0.17"},
             }
         elif method == "ping":
             result = {}

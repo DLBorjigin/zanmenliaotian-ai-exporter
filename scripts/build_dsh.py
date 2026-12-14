@@ -8,12 +8,13 @@ import shutil
 import tempfile
 import tomllib
 
-from build_release import PROJECT_ROOT, _zip_tree
+from build_release import PROJECT_ROOT, _zip_tree, check_release_version
 
 
 def build(output: Path, voice_runtime: Path | None = None) -> Path:
     output = output.resolve()
     version = tomllib.loads((PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    check_release_version(version)
     archive = output / f"wechat-chat-export-dsh-v{version}-Windows.zip"
     if archive.exists():
         raise FileExistsError(f"Output already exists: {archive}")

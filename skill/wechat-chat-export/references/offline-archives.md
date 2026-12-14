@@ -1,4 +1,4 @@
-# Encrypted offline archives (v1.0.16)
+# Encrypted offline archives (v1.0.17)
 
 Use the normal scripts/wechat_export.py entrypoint. These commands are Windows-only.
 Default private storage is Documents/WeChat Offline Archives/<opaque-account-id>,
