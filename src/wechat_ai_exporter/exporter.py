@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -12,6 +13,7 @@ import shutil
 import uuid
 import zipfile
 
+from . import __version__
 from .chat_data import ChatDataset
 from .media import AssetRecord, MediaResolver
 from .models import ExportScope, MessageKind, NormalizedMessage
@@ -29,6 +31,7 @@ class ExportResult:
     sha256: str
     asset_archives: dict[str, Path]
     asset_archive_sha256: dict[str, str]
+    voice_diagnostics: dict | None = None
 
 
 def _sha256(path: Path) -> str:
@@ -161,7 +164,9 @@ def export_chat(dataset: ChatDataset, scope: ExportScope, output_directory: Path
     try:
         transcript = staging / "transcript.md"
         messages_json = staging / "messages.json"
-        with transcript.open("x", encoding="utf-8", newline="\n") as markdown, \
+        voice_session = (media_resolver.voice_session()
+                         if media_resolver and MessageKind.AUDIO in scope.include else nullcontext())
+        with voice_session as voices, transcript.open("x", encoding="utf-8", newline="\n") as markdown, \
              messages_json.open("x", encoding="utf-8", newline="\n") as structured:
             markdown.write("# WeChat conversation export\n\n")
             markdown.write(
@@ -191,6 +196,25 @@ def export_chat(dataset: ChatDataset, scope: ExportScope, output_directory: Path
                 counts[message.kind.value] += 1
                 message_count += 1
             structured.write("]}\n")
+
+        diagnostics = None
+        if voices is not None:
+            # Keep this standalone file safe to share. Never serialize messages,
+            # paths, identifiers, filenames, hashes, or transcripts into it.
+            diagnostics = {
+                "version": __version__,
+                "databases_discovered": media_resolver.voice_database_count,
+                "databases_supplied": len(voices.stats),
+                "databases_searchable": sum(d["status"] == "ready" for d in voices.stats),
+                "databases": voices.stats,
+                "audio_messages": counts[MessageKind.AUDIO.value],
+                "counts_by_status": dict(sorted(Counter(
+                    item.status for item in asset_records if item.kind == MessageKind.AUDIO.value
+                ).items())),
+            }
+            (staging / "voice-diagnostics.json").write_text(
+                json.dumps(diagnostics, indent=2) + "\n", encoding="utf-8"
+            )
 
         asset_delivery: dict[str, object] = {"mode": "embedded"}
         assets_root = staging / "assets"
@@ -262,6 +286,9 @@ def export_chat(dataset: ChatDataset, scope: ExportScope, output_directory: Path
                 "messages.json": {"sha256": _sha256(messages_json), "size": messages_json.stat().st_size},
             },
         }
+        if diagnostics is not None:
+            report = staging / "voice-diagnostics.json"
+            manifest["files"][report.name] = {"sha256": _sha256(report), "size": report.stat().st_size}
         manifest_path = staging / "manifest.json"
         manifest_path.write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
@@ -283,6 +310,7 @@ def export_chat(dataset: ChatDataset, scope: ExportScope, output_directory: Path
             counts_by_kind=dict(sorted(counts.items())), sha256=_sha256(final_archive),
             asset_archives=asset_archives,
             asset_archive_sha256=asset_archive_sha256,
+            voice_diagnostics=diagnostics,
         )
     except Exception as exc:
         partial_archive.unlink(missing_ok=True)

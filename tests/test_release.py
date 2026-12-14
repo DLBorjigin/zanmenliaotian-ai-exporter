@@ -3,11 +3,17 @@ import hashlib
 import io
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 import zipfile
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+VERSION = tomllib.loads((PROJECT_ROOT / "pyproject.toml").read_text("utf-8"))["project"]["version"]
 
 
 class ReleaseTests(unittest.TestCase):
@@ -23,11 +29,33 @@ class ReleaseTests(unittest.TestCase):
         return runtime
 
     def test_publish_kit_matches_release_embedded_source(self) -> None:
-        project = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as temp:
-            output_parent = Path(temp) / "publish"
+            root = Path(temp)
+            project = root / "project"
+            project.mkdir()
+            for name in (".github", "docs", "licenses", "scripts", "skill", "src", "tests", "vendor"):
+                shutil.copytree(PROJECT_ROOT / name, project / name)
+            for name in (
+                ".gitignore", "CONTRIBUTING.md", "LICENSE", "PRIVACY.md", "README.md",
+                "README.zh-CN.md", "SECURITY.md", "THIRD_PARTY_NOTICES.md", "pyproject.toml",
+            ):
+                shutil.copy2(PROJECT_ROOT / name, project / name)
+            old_files = (
+                "docs/release-notes-v0.0.0.md",
+                "docs/RELEASE_NOTES_v0.0.0.md",
+                "docs/github-upload-v0.0.0.md",
+                "docs/validation-v0.0.0.md",
+                "history/legacy-root/cli.py",
+                "outputs/v0.0.0/old-release.zip",
+            )
+            for relative in old_files:
+                old_file = project / relative
+                old_file.parent.mkdir(parents=True, exist_ok=True)
+                old_file.write_text("synthetic previous release", encoding="utf-8")
+
+            output_parent = root / "publish"
             output_parent.mkdir()
-            voice_runtime = self._fake_voice_runtime(Path(temp))
+            voice_runtime = self._fake_voice_runtime(root)
             built = subprocess.run(
                 [sys.executable, str(project / "scripts" / "build_publish_kit.py"),
                  "--output-parent", str(output_parent),
@@ -35,14 +63,14 @@ class ReleaseTests(unittest.TestCase):
                 cwd=project, capture_output=True, text=True, timeout=30,
             )
             self.assertEqual(built.returncode, 0, built.stderr)
-            kit = output_parent / "GitHub上传材料-v1.0.16"
+            kit = output_parent / f"GitHub上传材料-v{VERSION}"
             repository = kit / "01-仓库源码"
-            bundle = kit / "02-Release附件" / "微信聊天导出工具-v1.0.16-Windows.zip"
+            bundle = kit / "02-Release附件" / f"微信聊天导出工具-v{VERSION}-Windows.zip"
             self.assertTrue((kit / "上传指南.md").is_file())
             self.assertTrue(bundle.is_file())
             self.assertFalse(any(repository.glob("*Windows.zip")))
             manifest = json.loads((kit / "材料清单.json").read_text(encoding="utf-8"))
-            self.assertEqual(manifest["version"], "1.0.16")
+            self.assertEqual(manifest["version"], VERSION)
 
             with zipfile.ZipFile(bundle) as outer:
                 source_name = next(
@@ -65,6 +93,11 @@ class ReleaseTests(unittest.TestCase):
                 for path in repository.rglob("*") if path.is_file()
             }
             self.assertEqual(archived, local)
+            self.assertIn(f"docs/release-notes-v{VERSION}.md", archived)
+            self.assertIn(f"docs/github-upload-v{VERSION}.md", archived)
+            self.assertIn("docs/architecture.md", archived)
+            for relative in old_files:
+                self.assertNotIn(relative, archived)
 
     def test_self_contained_skill_release_starts_and_is_clean(self) -> None:
         project = Path(__file__).resolve().parents[1]
@@ -87,8 +120,8 @@ class ReleaseTests(unittest.TestCase):
             self.assertTrue((output / "双击卸载.cmd").is_file())
             self.assertTrue((output / "双击恢复上一版本.cmd").is_file())
             self.assertTrue((output / "版本信息.json").is_file())
-            self.assertTrue((output / "发布说明-v1.0.16.md").is_file())
-            self.assertTrue((output / "微信聊天导出工具-v1.0.16-Windows.zip").is_file())
+            self.assertTrue((output / f"发布说明-v{VERSION}.md").is_file())
+            self.assertTrue((output / f"微信聊天导出工具-v{VERSION}-Windows.zip").is_file())
             self.assertTrue((output / "发行包SHA256.txt").is_file())
             with zipfile.ZipFile(skill_zip) as archive:
                 names = archive.namelist()
@@ -111,7 +144,7 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(run.returncode, 0, run.stderr)
             payload = json.loads(run.stdout)
             self.assertEqual(payload["status"], "runtime_ready")
-            self.assertEqual(payload["version"], "1.0.16")
+            self.assertEqual(payload["version"], VERSION)
             self.assertTrue(payload["offline_voice_transcription"]["available"])
             info = json.loads((output / "版本信息.json").read_text(encoding="utf-8"))
             self.assertIn("4.1.13.12", info["live_validated_weixin_versions"])

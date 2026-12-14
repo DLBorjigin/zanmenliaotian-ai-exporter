@@ -406,6 +406,12 @@ def report_to_dict(report: DiscoveryReport, show_paths: bool = False) -> dict[st
             account_payload["database_plan"] = {
                 key: [str(path) for path in value] for key, value in roles.items()
             }
+            if roles["voice_media"]:
+                account_payload["voice_export_hint"] = (
+                    "For voice attachments, confirm the listed voice_media databases, then repeat "
+                    "--voice-media-database once per approved path in export-auto-key. "
+                    "Report coverage from voice-diagnostics.json in the records ZIP."
+                )
         accounts.append(account_payload)
 
     return {

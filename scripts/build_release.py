@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import tempfile
 import tomllib
@@ -11,6 +12,35 @@ import zipfile
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+REPOSITORY_DIRECTORIES = (
+    ".github", "docs", "licenses", "scripts", "skill", "src", "tests", "vendor",
+)
+REPOSITORY_FILES = (
+    ".gitignore", "CONTRIBUTING.md", "LICENSE", "PRIVACY.md", "README.md",
+    "README.zh-CN.md", "SECURITY.md", "THIRD_PARTY_NOTICES.md", "pyproject.toml",
+)
+VERSIONED_DOC = re.compile(
+    r"(?:release[-_]notes|github-upload|validation)[-_]v(\d.*)\.md", re.IGNORECASE
+)
+
+
+def copy_source_tree(destination: Path, version: str) -> None:
+    docs = PROJECT_ROOT / "docs"
+
+    def ignored(directory: str, names: list[str]) -> set[str]:
+        excluded = {name for name in names if name == "__pycache__" or name.endswith(".pyc")}
+        if Path(directory).is_relative_to(docs):
+            for name in names:
+                match = VERSIONED_DOC.fullmatch(name)
+                if match and match.group(1) != version:
+                    excluded.add(name)
+        return excluded
+
+    destination.mkdir(parents=True)
+    for name in REPOSITORY_DIRECTORIES:
+        shutil.copytree(PROJECT_ROOT / name, destination / name, ignore=ignored)
+    for name in REPOSITORY_FILES:
+        shutil.copy2(PROJECT_ROOT / name, destination / name)
 
 
 def _zip_tree(root: Path, destination: Path, prefix: str = "") -> None:
@@ -52,15 +82,7 @@ def build(output: Path, voice_runtime: Path | None = None) -> list[Path]:
         _zip_tree(skill_stage, skill_zip, "wechat-chat-export")
 
         source_stage = staging / "wechat-ai-exporter"
-        for directory in (
-            ".github", "src", "skill", "scripts", "tests", "docs", "licenses", "vendor"
-        ):
-            shutil.copytree(PROJECT_ROOT / directory, source_stage / directory)
-        for filename in (
-            ".gitignore", "CONTRIBUTING.md", "LICENSE", "PRIVACY.md", "README.md",
-            "README.zh-CN.md", "SECURITY.md", "THIRD_PARTY_NOTICES.md", "pyproject.toml",
-        ):
-            shutil.copy2(PROJECT_ROOT / filename, source_stage / filename)
+        copy_source_tree(source_stage, version)
         source_zip = output / "wechat-ai-exporter-source.zip"
         _zip_tree(source_stage, source_zip, "wechat-ai-exporter")
 
@@ -94,7 +116,7 @@ def build(output: Path, voice_runtime: Path | None = None) -> list[Path]:
     release_info.write_text(json.dumps({
         "product": "wechat-ai-exporter",
         "version": version,
-        "channel": "stable",
+        "channel": "preview",
         "platform": "Windows 10/11 x64",
         "skill_name": "wechat-chat-export",
         "network_required": False,
@@ -106,6 +128,8 @@ def build(output: Path, voice_runtime: Path | None = None) -> list[Path]:
         "native_hook_bundled": False,
         "offline_archives_available": True,
         "offline_archive_protection": "AES-256-GCM / Windows current-user DPAPI",
+        "live_validation_scope": "inherited v1.0.16 adapter history only",
+        "voice_fix_live_validated": False,
         "live_validated_weixin_versions": ["4.1.12.55", "4.1.13.12", "4.1.13.65", "4.1.15.13", "4.1.15.55", "4.1.15.56", "4.2.0.53"],
         "additional_read_only_adapters": ["4.1.10"],
     }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
