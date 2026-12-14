@@ -205,11 +205,6 @@ def report_export(result: dict) -> None:
         path = value["path"] if isinstance(value, dict) else value
         print(f"{category} 附件包 {path}")
     print("记录包中的 manifest.json 包含分类统计、附件映射和不可用状态。")
-    voice = result.get("voice_diagnostics")
-    if voice:
-        print(f"语音库可查询 {voice['databases_searchable']} 个，已选择 {voice['databases_supplied']} 个。"
-              f"已导出语音 {voice['counts_by_status'].get('packaged', 0)}/{voice['audio_messages']} 条。")
-        print("如需反馈，仅提供记录包内的 voice-diagnostics.json 统计文件。")
 
 
 def chat(doctor: dict, request: str = "") -> None:
@@ -263,11 +258,9 @@ def chat_asset_args(account: dict, kinds: set[str], doctor: dict) -> list[str]:
         args.append(f"--video-asset={mode}")
     if "audio" in kinds:
         voice = account["database_plan"]["voice_media"]
-        if voice and yes(f"允许只读查找当前账号的语音库（共 {len(voice)} 个）？"):
-            if len(voice) > 1 and not yes("查询全部语音库？选 N 可只查一个库，可能漏掉历史语音。"):
-                voice = [choose(voice, str, "选择语音数据库")]
-            args.extend(f"--voice-media-database={database}" for database in voice)
-            args.append("--confirm-voice-media-database")
+        if voice and yes("允许只读查找所选语音数据库中的语音？"):
+            database = voice[0] if len(voice) == 1 else choose(voice, str, "选择语音数据库")
+            args.extend((f"--voice-media-database={database}", "--confirm-voice-media-database"))
             if yes("对所选语音在本机离线转写？"):
                 if not doctor["offline_voice_transcription"]["available"]:
                     print("缺少离线转写组件。此次仍可复制原语音。")

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime
 import hashlib
@@ -9,12 +8,13 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
-from .voice import VoiceLookup
+from .chat_data import _columns, _connect, _quote, _tables
 from .models import MessageKind, NormalizedMessage
 from .transcription import LocalVoiceTranscriber
 
@@ -331,12 +331,9 @@ class MediaResolver:
                  include_emoticons: bool = False,
                  allow_remote_media_download: bool = False,
                  video_asset: str = "original",
-                 voice_transcriber: LocalVoiceTranscriber | None = None,
-                 voice_database_count: int | None = None) -> None:
+                 voice_transcriber: LocalVoiceTranscriber | None = None) -> None:
         self.account_root = Path(account_root) if account_root else None
-        self.media_databases = list(dict.fromkeys(Path(item) for item in (media_databases or [])))
-        self.voice_database_count = voice_database_count
-        self._voices: VoiceLookup | None = None
+        self.media_databases = [Path(item) for item in (media_databases or [])]
         self.max_asset_bytes = max_asset_bytes
         self.image_aes_key = image_aes_key
         self.image_xor_key = image_xor_key
@@ -348,15 +345,6 @@ class MediaResolver:
         self.video_asset = video_asset
         self._index: MediaIndex | None = None
 
-    @contextmanager
-    def voice_session(self):
-        with ExitStack() as resources:
-            self._voices = VoiceLookup(self.media_databases, resources)
-            try:
-                yield self._voices
-            finally:
-                self._voices = None
-
     def _media_index(self) -> MediaIndex | None:
         if self.account_root is None:
             return None
@@ -367,14 +355,10 @@ class MediaResolver:
         return self._index
 
     def resolve(self, message: NormalizedMessage, assets_root: Path) -> list[AssetRecord]:
-        if message.kind == MessageKind.AUDIO and self.voice_database_count and not self.media_databases:
-            return [self._status(message, "voice_database_not_selected")]
-        if message.kind == MessageKind.AUDIO and self.media_databases:
-            # Never fall through to filename/hex-token guesses after a DB miss.
-            if self._voices is not None:
-                return [self._resolve_voice(message, assets_root, self._voices)]
-            with self.voice_session() as voices:
-                return [self._resolve_voice(message, assets_root, voices)]
+        if message.kind == MessageKind.AUDIO:
+            voice = self._resolve_voice(message, assets_root)
+            if voice is not None:
+                return [voice]
         if message.kind not in {
             MessageKind.IMAGE, MessageKind.VIDEO, MessageKind.AUDIO,
             MessageKind.FILE, MessageKind.EMOTICON,
@@ -904,16 +888,48 @@ class MediaResolver:
             )
         return None
 
-    def _resolve_voice(self, message: NormalizedMessage, assets_root: Path,
-                       voices: VoiceLookup) -> AssetRecord:
-        status, data = voices.lookup(
-            int(message.metadata.get("local_id") or 0),
-            int(message.metadata.get("server_id") or 0),
-        )
-        if data is None:
-            if status == "not_found" and (self.voice_database_count or 0) > len(self.media_databases):
-                status = "voice_search_incomplete"
-            return self._status(message, status)
+    def _resolve_voice(self, message: NormalizedMessage,
+                       assets_root: Path) -> AssetRecord | None:
+        matches: list[bytes] = []
+        local_id = int(message.metadata.get("local_id") or 0)
+        server_id = int(message.metadata.get("server_id") or 0)
+        for database in self.media_databases:
+            connection = _connect(database)
+            try:
+                table = _tables(connection).get("voiceinfo")
+                if not table:
+                    continue
+                columns = _columns(connection, table)
+                voice = columns.get("voice_data")
+                if not voice:
+                    continue
+                clauses = []
+                parameters: list[object] = []
+                if local_id and columns.get("local_id"):
+                    clauses.append(f"{_quote(columns['local_id'])} = ?")
+                    parameters.append(local_id)
+                server_column = columns.get("svr_id") or columns.get("server_id")
+                if server_id and server_column:
+                    clauses.append(f"{_quote(server_column)} = ?")
+                    parameters.append(server_id)
+                if not clauses:
+                    continue
+                rows = connection.execute(
+                    f"SELECT {_quote(voice)} FROM {_quote(table)} WHERE {' AND '.join(clauses)} LIMIT 2",
+                    parameters,
+                ).fetchall()
+                matches.extend(bytes(row[0]) for row in rows if isinstance(row[0], bytes))
+            finally:
+                connection.close()
+        unique = {hashlib.sha256(item).digest(): item for item in matches}
+        if not unique:
+            return None
+        if len(unique) != 1:
+            return self._status(message, "ambiguous_voice_match")
+        data = next(iter(unique.values()))
+        if data.startswith(b"\x02#!SILK_V3"):
+            data = data[1:]
+        status = "packaged"
         extension = ".silk" if data.startswith(b"#!SILK_V3") else ".bin"
         media_type = "audio/silk" if extension == ".silk" else "application/octet-stream"
         asset_dir = _asset_dir(assets_root, message)

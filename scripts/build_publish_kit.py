@@ -10,10 +10,16 @@ import tomllib
 import zipfile
 
 from build_release import build as build_release
-from build_release import copy_source_tree
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+REPOSITORY_DIRECTORIES = (
+    ".github", "docs", "licenses", "scripts", "skill", "src", "tests", "vendor",
+)
+REPOSITORY_FILES = (
+    ".gitignore", "CONTRIBUTING.md", "LICENSE", "PRIVACY.md", "README.md",
+    "README.zh-CN.md", "SECURITY.md", "THIRD_PARTY_NOTICES.md", "pyproject.toml",
+)
 
 
 def _sha256(path: Path) -> str:
@@ -26,6 +32,20 @@ def _sha256(path: Path) -> str:
 
 def _ignored(path: Path) -> bool:
     return "__pycache__" in path.parts or path.suffix == ".pyc"
+
+
+def _copy_repository(destination: Path) -> None:
+    destination.mkdir(parents=True)
+    for name in REPOSITORY_DIRECTORIES:
+        shutil.copytree(
+            PROJECT_ROOT / name,
+            destination / name,
+            ignore=lambda _root, names: [
+                name for name in names if name == "__pycache__" or name.endswith(".pyc")
+            ],
+        )
+    for name in REPOSITORY_FILES:
+        shutil.copy2(PROJECT_ROOT / name, destination / name)
 
 
 def _zip_tree(root: Path, destination: Path) -> None:
@@ -43,7 +63,7 @@ def build(output_parent: Path, voice_runtime: Path | None = None) -> tuple[Path,
         raise FileExistsError(f"Output already exists: {kit}")
     repository = kit / "01-仓库源码"
     release_assets = kit / "02-Release附件"
-    copy_source_tree(repository, version)
+    _copy_repository(repository)
     release_assets.mkdir(parents=True)
 
     with tempfile.TemporaryDirectory(prefix="wechat-publish-kit-") as temp:

@@ -119,7 +119,6 @@ def run(args):
         return {'status': 'export_ready', 'archive_saved_utc': meta['created_utc'],
                 'preview': preview, 'archive': str(result.archive), 'message_count': result.message_count,
                 'counts_by_kind': result.counts_by_kind,
-                'voice_diagnostics': result.voice_diagnostics,
                 'asset_archives': {k: str(v) for k, v in result.asset_archives.items()},
                 'wechat_process_accessed': False, 'network_used': False}
 

@@ -6,7 +6,6 @@ import importlib.util
 import json
 from pathlib import Path
 import platform
-import re
 import sqlite3
 import sys
 import uuid
@@ -228,10 +227,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Advanced compatibility mode: embed selected media bytes in the records ZIP.",
     )
     export_auto.add_argument("--account-root")
-    export_auto.add_argument(
-        "--voice-media-database", action="append", default=[],
-        help="Repeat for every approved media_N.db in the selected account's voice_media plan.",
-    )
+    export_auto.add_argument("--voice-media-database")
     _add_transcription_arguments(export_auto)
     export_auto.add_argument("--max-asset-bytes", type=int, default=512 * 1024 * 1024)
     export_auto.add_argument(
@@ -376,42 +372,9 @@ def _auto_sources_from_args(args: argparse.Namespace, include_media: bool = Fals
         sources[role] = Path(value)
     sources["session"] = Path(args.session_database)
     sources["contact"] = Path(args.contact_database)
-    if include_media:
-        databases = dict.fromkeys(Path(item).resolve() for item in args.voice_media_database)
-        for index, path in enumerate(databases):
-            sources["media" if index == 0 else f"media-{index}"] = path
+    if include_media and getattr(args, "voice_media_database", None):
+        sources["media"] = Path(args.voice_media_database)
     return sources
-
-
-def _voice_coverage(args: argparse.Namespace) -> int | None:
-    """Count sibling shards without opening any unapproved database."""
-    folder = Path(args.message_database[0]).resolve().parent
-    if args.account_root:
-        root = Path(args.account_root).resolve()
-        expected = root / "db_storage" / "message"
-        if expected.is_dir():
-            folder = expected.resolve()
-            if not folder.is_relative_to(root) or any(
-                Path(path).resolve().parent != folder for path in args.message_database
-            ):
-                raise ChatDataError("Select message and voice databases from the same account.")
-        elif not folder.is_relative_to(root):
-            if args.voice_media_database:
-                raise ChatDataError("Select message and voice databases from the same account.")
-            return None
-    if not folder.is_dir():
-        return None
-    paths = {item.resolve() for item in folder.iterdir()
-             if re.fullmatch(r"media_\d+\.db", item.name, re.I)
-             and not item.is_symlink() and item.is_file()}
-    approved = {Path(item).resolve() for item in args.voice_media_database}
-    if approved and (not approved.issubset(paths) or any(path.parent != folder for path in approved)):
-        raise ChatDataError("Voice databases must belong to the selected account's message directory.")
-    if paths - approved:
-        print(f"Voice coverage: {len(approved)} of {len(paths)} databases selected. "
-              "For complete coverage, confirm and repeat --voice-media-database "
-              "for every voice_media entry in the selected account.", file=sys.stderr)
-    return len(paths)
 
 
 def _message_plaintexts(plaintext: dict[str, Path]) -> list[Path]:
@@ -1068,10 +1031,7 @@ def main(argv: list[str] | None = None) -> int:
                 and scope.start_timestamp > scope.end_timestamp
             ):
                 raise ChatDataError("The start time must not be later than the end time.")
-            voice_count = None
-            if args.include_assets and MessageKind.AUDIO in scope.include:
-                voice_count = _voice_coverage(args)
-            sources = _auto_sources_from_args(args, include_media=MessageKind.AUDIO in scope.include)
+            sources = _auto_sources_from_args(args, include_media=True)
             snapshots_payload: dict[str, str] = {}
             with _auto_plaintext_bundle(
                 sources, Path(args.snapshot_dir), Path(args.work_dir), args.time_budget,
@@ -1089,9 +1049,7 @@ def main(argv: list[str] | None = None) -> int:
                     voice_transcriber = _voice_transcriber_from_args(args)
                     media_resolver = MediaResolver(
                         Path(args.account_root) if args.account_root else None,
-                        [path for role, path in plaintext.items()
-                         if role == "media" or role.startswith("media-")],
-                        voice_database_count=voice_count,
+                        [plaintext["media"]] if "media" in plaintext else [],
                         max_asset_bytes=max(1, args.max_asset_bytes),
                         image_aes_key=image_key or None,
                         image_xor_key=image_xor_key,
@@ -1114,7 +1072,6 @@ def main(argv: list[str] | None = None) -> int:
                 "archive": str(export_result.archive),
                 "message_count": export_result.message_count,
                 "counts_by_kind": export_result.counts_by_kind,
-                "voice_diagnostics": export_result.voice_diagnostics,
                 "sha256": export_result.sha256,
                 "asset_archives": {
                     category: {
@@ -1276,7 +1233,6 @@ def main(argv: list[str] | None = None) -> int:
                 "archive": str(result.archive),
                 "message_count": result.message_count,
                 "counts_by_kind": result.counts_by_kind,
-                "voice_diagnostics": result.voice_diagnostics,
                 "sha256": result.sha256,
                 "asset_archives": {
                     category: {

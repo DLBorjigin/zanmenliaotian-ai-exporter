@@ -65,7 +65,7 @@ try {
         $zip.Dispose()
     }
 
-    [System.IO.Compression.ZipFile]::ExtractToDirectory($archive, $staging)
+    Expand-Archive -LiteralPath $archive -DestinationPath $staging
     $source = Join-Path $staging "wechat-chat-export"
     $required = @(
         (Join-Path $source "SKILL.md"),
