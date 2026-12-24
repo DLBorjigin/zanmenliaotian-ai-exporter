@@ -25,7 +25,7 @@ Attachment exports default to a core `*-records.zip` plus separate
 its asset record but omit attachment bytes, so each media byte exists in exactly
 one output archive. Keep relative paths rooted at `assets/<kind>/...` so extracting
 the chosen media ZIPs beside the core contents restores working links. Record
-bundle filenames, sizes, and SHA-256 values in the core manifest. Use the legacy
+bundle filenames, sizes, and content digests in the core manifest. Use the legacy
 embedded mode only when the user explicitly requests one self-contained archive;
 never also emit separate media archives in that mode.
 

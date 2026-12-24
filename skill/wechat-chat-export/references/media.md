@@ -28,7 +28,7 @@ Within video messages, keep the requested asset role equally strict:
 Keep `business/emoticon` out of the normal media index. Add it to the same
 bounded, no-link-following index only when the approved message-type selection
 explicitly includes emoticons. Identical top candidates may be deduplicated by
-size and SHA-256; non-identical ties remain `ambiguous_match`.
+size and content digest; non-identical ties remain `ambiguous_match`.
 
 - Plain images, videos, and files are copied unchanged with checksums. A standard
   image found in a video directory is `packaged_thumbnail_only`, never a complete video.

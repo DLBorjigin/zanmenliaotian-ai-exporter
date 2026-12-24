@@ -19,9 +19,14 @@ REPOSITORY_FILES = (
     ".gitignore", "CONTRIBUTING.md", "LICENSE", "PRIVACY.md", "README.md",
     "README.zh-CN.md", "SECURITY.md", "THIRD_PARTY_NOTICES.md", "pyproject.toml",
 )
-VERSIONED_DOC = re.compile(
-    r"(?:release[-_]notes|github-upload|validation)[-_]v(\d.*)\.md", re.IGNORECASE
-)
+
+
+def codex_filename(version: str) -> str:
+    return f"wechat-chat-export-codex-v{version}-Windows.zip"
+
+
+def harness_filename(version: str) -> str:
+    return f"wechat-chat-export-dsh-v{version}-Windows.zip"
 
 
 def check_release_version(version: str) -> None:
@@ -30,38 +35,45 @@ def check_release_version(version: str) -> None:
         raise ValueError(f"Expected a stable release version, got {version!r}")
     current_files = (
         "README.md", "README.zh-CN.md", "PRIVACY.md", "docs/FAQ.md",
-        f"docs/release-notes-v{version}.md", f"docs/github-upload-v{version}.md",
-        "docs/release-notes-harness-preview.md", "skill/deepseek-harness/使用说明.md",
+        f"docs/release-notes-v{version}.md",
+        "skill/deepseek-harness/使用说明.md",
         "skill/wechat-chat-export/references/offline-archives.md",
         ".github/ISSUE_TEMPLATE/bug_report.yml",
     )
     expected = {
         "src/wechat_ai_exporter/__init__.py": f'__version__ = "{version}"',
         "skill/deepseek-harness/bridge.py": f'"version": "{version}"',
-        "README.md": f"微信聊天导出工具-v{version}-Windows.zip",
-        "docs/release-notes-harness-preview.md": f"wechat-chat-export-dsh-v{version}-Windows.zip",
     }
+    for name in ("README.md", f"docs/release-notes-v{version}.md"):
+        text = (PROJECT_ROOT / name).read_text("utf-8-sig")
+        for filename in (codex_filename(version), harness_filename(version)):
+            if filename not in text:
+                raise ValueError(f"{name}: missing {filename}")
+    if not (PROJECT_ROOT / "docs/chat-export.png").is_file():
+        raise FileNotFoundError("Missing README icon: docs/chat-export.png")
     for name, token in expected.items():
         if token not in (PROJECT_ROOT / name).read_text("utf-8-sig"):
             raise ValueError(f"{name}: missing {token}")
     for name in current_files:
         text = (PROJECT_ROOT / name).read_text("utf-8-sig")
-        versions = set(re.findall(r"(?<![\d.])(?:v|例如 )(\d+\.\d+\.\d+(?:[a-zA-Z]+\d*)?)(?!\d|\.\d)", text))
+        versions = set(re.findall(
+            r"(?<![\d.])(?:v|例如 |(?=1\.0\.))(\d+\.\d+\.\d+(?:-?(?:rc|alpha|beta|preview)[.\d]*)?)(?!\d|\.\d)",
+            text, re.IGNORECASE,
+        ))
         if versions - {version}:
             raise ValueError(f"{name}: check release numbers {sorted(versions)} against {version}")
 
 
 def copy_source_tree(destination: Path, version: str) -> None:
-    docs = PROJECT_ROOT / "docs"
+    public_docs = {
+        "architecture.md", "COMPATIBILITY.md", "FAQ.md", "chat-export.png",
+        f"release-notes-v{version}.md",
+    }
 
     def ignored(directory: str, names: list[str]) -> set[str]:
-        excluded = {name for name in names if name == "__pycache__" or name.endswith(".pyc")}
-        if Path(directory).is_relative_to(docs):
-            for name in names:
-                match = VERSIONED_DOC.fullmatch(name)
-                if match and match.group(1) != version:
-                    excluded.add(name)
-        return excluded
+        if Path(directory) == PROJECT_ROOT / "docs":
+            return set(names) - public_docs
+        return {name for name in names if name == "__pycache__" or name.endswith(".pyc")}
 
     destination.mkdir(parents=True)
     for name in REPOSITORY_DIRECTORIES:
@@ -132,8 +144,14 @@ def build(output: Path, voice_runtime: Path | None = None) -> list[Path]:
         source = PROJECT_ROOT / "scripts" / source_name
         if source.suffix == ".ps1":
             # Windows PowerShell 5.1 otherwise interprets Chinese as ANSI.
-            destination.write_text(source.read_text(encoding="utf-8-sig"),
-                                   encoding="utf-8-sig", newline="\r\n")
+            script = source.read_text(encoding="utf-8-sig")
+            if source_name == "install_skill.ps1":
+                if script.count("__SKILL_SHA512__") != 1:
+                    raise ValueError("Missing or duplicate installer digest placeholder")
+                with skill_zip.open("rb") as stream:
+                    digest = hashlib.file_digest(stream, "sha512").hexdigest()
+                script = script.replace("__SKILL_SHA512__", digest)
+            destination.write_text(script, encoding="utf-8-sig", newline="\r\n")
         elif source.suffix == ".cmd":
             destination.write_text(source.read_text(encoding="utf-8-sig"),
                                    encoding="utf-8", newline="\r\n")
@@ -161,25 +179,14 @@ def build(output: Path, voice_runtime: Path | None = None) -> list[Path]:
         "live_validated_weixin_versions": ["4.1.12.55", "4.1.13.12", "4.1.13.65", "4.1.15.13", "4.1.15.55", "4.1.15.56", "4.2.0.53"],
         "additional_read_only_adapters": ["4.1.10"],
     }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    primary = [skill_zip, source_zip, readme, release_notes, release_info, *copied_scripts]
-    checksum = output / "SHA256SUMS.txt"
-    checksum.write_text(
-        "".join(
-            f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n"
-            for path in primary
-        ),
-        encoding="utf-8",
-    )
-    bundle = output / f"微信聊天导出工具-v{version}-Windows.zip"
+    privacy = output / "PRIVACY.md"
+    shutil.copy2(PROJECT_ROOT / "PRIVACY.md", privacy)
+    primary = [skill_zip, source_zip, readme, privacy, release_notes, release_info, *copied_scripts]
+    bundle = output / codex_filename(version)
     with zipfile.ZipFile(bundle, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
-        for path in [*primary, checksum]:
+        for path in primary:
             archive.write(path, Path(f"微信聊天导出工具-v{version}") / path.name)
-    bundle_checksum = output / "发行包SHA256.txt"
-    bundle_checksum.write_text(
-        f"{hashlib.sha256(bundle.read_bytes()).hexdigest()}  {bundle.name}\n",
-        encoding="utf-8",
-    )
-    return [bundle, bundle_checksum, *primary, checksum]
+    return [bundle, *primary]
 
 
 if __name__ == "__main__":

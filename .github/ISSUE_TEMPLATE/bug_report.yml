@@ -8,18 +8,25 @@ body:
     attributes:
       value: |
         感谢反馈。请勿上传微信数据库、聊天正文、密钥、内存内容、账号标识或完整私人路径。
+  - type: dropdown
+    id: edition
+    attributes:
+      label: "用的是哪个版本？"
+      options:
+        - "Codex"
+        - "DeepSeek Harness"
   - type: input
     id: tool_version
     attributes:
       label: "工具版本"
-      placeholder: "例如 1.0.0"
+      placeholder: "例如 1.0.18"
     validations:
       required: true
   - type: input
     id: weixin_version
     attributes:
       label: "微信/Weixin 版本"
-      placeholder: "例如 4.1.12.55"
+      placeholder: "例如 4.2.1.57"
     validations:
       required: true
   - type: dropdown

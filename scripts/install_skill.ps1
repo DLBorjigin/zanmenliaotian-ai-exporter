@@ -1,6 +1,5 @@
 ﻿param(
     [string]$Package = "",
-    [string]$ChecksumFile = "",
     [switch]$Quiet
 )
 
@@ -9,28 +8,21 @@ $releaseRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 if ([string]::IsNullOrWhiteSpace($Package)) {
     $Package = Join-Path $releaseRoot "wechat-chat-export.zip"
 }
-if ([string]::IsNullOrWhiteSpace($ChecksumFile)) {
-    $ChecksumFile = Join-Path $releaseRoot "SHA256SUMS.txt"
-}
 
 $archive = (Resolve-Path -LiteralPath $Package).Path
-$checksums = (Resolve-Path -LiteralPath $ChecksumFile).Path
-$archiveName = Split-Path -Leaf $archive
-$line = Get-Content -LiteralPath $checksums -Encoding UTF8 |
-    Where-Object { $_ -match ("^[0-9a-fA-F]{64}\s+" + [regex]::Escape($archiveName) + "$") } |
-    Select-Object -First 1
-if (-not $line) {
-    throw "校验清单中没有找到安装包：$archiveName"
+# The release builder pins the exact packaged Skill in the installer.
+$expectedHash = "__SKILL_SHA512__"
+if ($expectedHash -notmatch '^[0-9A-Fa-f]{128}$') {
+    throw "请使用发行包中的安装工具。"
 }
-$expectedHash = ($line -split "\s+")[0].ToUpperInvariant()
 $stream = [System.IO.File]::OpenRead($archive)
 try {
-    $sha256 = [System.Security.Cryptography.SHA256]::Create()
+    $hasher = [System.Security.Cryptography.SHA512]::Create()
     try {
-        $actualHash = ([System.BitConverter]::ToString($sha256.ComputeHash($stream))).Replace("-", "")
+        $actualHash = ([System.BitConverter]::ToString($hasher.ComputeHash($stream))).Replace("-", "")
     }
     finally {
-        $sha256.Dispose()
+        $hasher.Dispose()
     }
 }
 finally {

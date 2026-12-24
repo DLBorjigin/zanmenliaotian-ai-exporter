@@ -2,6 +2,7 @@ import json
 import hashlib
 import io
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -40,13 +41,14 @@ class ReleaseTests(unittest.TestCase):
                 "README.zh-CN.md", "SECURITY.md", "THIRD_PARTY_NOTICES.md", "pyproject.toml",
             ):
                 shutil.copy2(PROJECT_ROOT / name, project / name)
+            other_version = ".".join(["0"] * 3)
             old_files = (
-                "docs/release-notes-v0.0.0.md",
-                "docs/RELEASE_NOTES_v0.0.0.md",
-                "docs/github-upload-v0.0.0.md",
-                "docs/validation-v0.0.0.md",
+                f"docs/release-notes-v{other_version}.md",
+                f"docs/RELEASE_NOTES_v{other_version}.md",
+                f"docs/github-upload-v{VERSION}.md",
+                f"docs/validation-v{other_version}.md",
                 "history/legacy-root/cli.py",
-                "outputs/v0.0.0/old-release.zip",
+                f"outputs/v{other_version}/old-release.zip",
             )
             for relative in old_files:
                 old_file = project / relative
@@ -63,16 +65,36 @@ class ReleaseTests(unittest.TestCase):
                 cwd=project, capture_output=True, text=True, timeout=30,
             )
             self.assertEqual(built.returncode, 0, built.stderr)
-            kit = output_parent / f"GitHub上传材料-v{VERSION}"
-            repository = kit / "01-仓库源码"
-            bundle = kit / "02-Release附件" / f"微信聊天导出工具-v{VERSION}-Windows.zip"
-            self.assertTrue((kit / "上传指南.md").is_file())
-            self.assertTrue(bundle.is_file())
-            self.assertFalse(any(repository.glob("*Windows.zip")))
-            manifest = json.loads((kit / "材料清单.json").read_text(encoding="utf-8"))
-            self.assertEqual(manifest["version"], VERSION)
+            kit = output_parent / f"v{VERSION}-upload"
+            self.assertEqual({p.name for p in kit.iterdir()},
+                             {"01-code", "02-release", "03-harness", "Release正文.md"})
+            repository = kit / "01-code"
+            bundle = kit / "02-release" / f"wechat-chat-export-codex-v{VERSION}-Windows.zip"
+            harness = kit / "03-harness" / f"wechat-chat-export-dsh-v{VERSION}-Windows.zip"
+            self.assertFalse(any(repository.rglob("*.zip")))
+            self.assertTrue((repository / "docs/chat-export.png").is_file())
+            self.assertEqual((kit / "Release正文.md").read_bytes(),
+                             (repository / f"docs/release-notes-v{VERSION}.md").read_bytes())
+            for asset in (bundle, harness):
+                self.assertEqual(list(asset.parent.iterdir()), [asset])
+                for document in (repository / "README.md", kit / "Release正文.md"):
+                    self.assertIn(asset.name, document.read_text("utf-8"))
+            with zipfile.ZipFile(harness) as dsh:
+                self.assertEqual(dsh.read("wechat-chat-export-dsh/使用说明.md"),
+                                 (repository / "skill/deepseek-harness/使用说明.md").read_bytes())
+                self.assertIn("wechat-chat-export-dsh/start.cmd", dsh.namelist())
+                self.assertIn("wechat-chat-export-dsh/runtime/voice-runtime/models/ggml-base.bin",
+                              dsh.namelist())
 
             with zipfile.ZipFile(bundle) as outer:
+                root = f"微信聊天导出工具-v{VERSION}/"
+                self.assertEqual(outer.read(root + "开始使用.md"),
+                                 (repository / "README.zh-CN.md").read_bytes())
+                self.assertEqual(outer.read(root + f"发布说明-v{VERSION}.md"),
+                                 (kit / "Release正文.md").read_bytes())
+                self.assertFalse(any(n.endswith(".txt") for n in outer.namelist()))
+                privacy = next(n for n in outer.namelist() if n.endswith("/PRIVACY.md"))
+                self.assertEqual(outer.read(privacy), (repository / "PRIVACY.md").read_bytes())
                 source_name = next(
                     name for name in outer.namelist()
                     if name.endswith("/wechat-ai-exporter-source.zip")
@@ -80,24 +102,41 @@ class ReleaseTests(unittest.TestCase):
                 source_bytes = outer.read(source_name)
             with zipfile.ZipFile(io.BytesIO(source_bytes)) as source:
                 archived = {
-                    name.removeprefix("wechat-ai-exporter/"): hashlib.sha256(
+                    name.removeprefix("wechat-ai-exporter/"): hashlib.sha512(
                         source.read(name)
                     ).hexdigest()
                     for name in source.namelist()
                     if not name.endswith("/")
                 }
             local = {
-                path.relative_to(repository).as_posix(): hashlib.sha256(
+                path.relative_to(repository).as_posix(): hashlib.sha512(
                     path.read_bytes()
                 ).hexdigest()
                 for path in repository.rglob("*") if path.is_file()
             }
             self.assertEqual(archived, local)
             self.assertIn(f"docs/release-notes-v{VERSION}.md", archived)
-            self.assertIn(f"docs/github-upload-v{VERSION}.md", archived)
             self.assertIn("docs/architecture.md", archived)
             for relative in old_files:
                 self.assertNotIn(relative, archived)
+
+    def test_homepage_navigation_and_installers(self) -> None:
+        readme = (PROJECT_ROOT / "README.md").read_text("utf-8")
+        anchors = set(re.findall(r'<a name="([^"]+)"', readme))
+        anchors.update(title.lower().replace(" ", "-") for title in
+                       re.findall(r"^#{1,6} (.+)$", readme, re.MULTILINE))
+        links = re.findall(r"\]\(([^)]+)\)", readme)
+        self.assertGreater(len(links), 0)
+        for url in links:
+            if url.startswith("#"):
+                self.assertIn(url[1:], anchors)
+            elif not url.startswith(("https://", "mailto:")):
+                self.assertTrue((PROJECT_ROOT / url).is_file(), url)
+        self.assertIn("双击安装.cmd", readme)
+        self.assertIn("start.cmd", readme)
+        self.assertIn(f"v{VERSION}", readme)
+        self.assertIn("transcript.md", readme)
+        self.assertIn("[如何更新](#update)", readme)
 
     def test_mixed_readme_version_stops_packaging(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -108,7 +147,7 @@ class ReleaseTests(unittest.TestCase):
             for name in ("README.md", "README.zh-CN.md", "PRIVACY.md", "pyproject.toml"):
                 shutil.copy2(PROJECT_ROOT / name, project / name)
             with (project / "README.zh-CN.md").open("a", encoding="utf-8") as doc:
-                doc.write("\n# v0.0.0\n")
+                doc.write("\n# v" + ".".join(["0"] * 3) + "\n")
             result = subprocess.run(
                 [sys.executable, "scripts/build_release.py", "--output", "release"],
                 cwd=project, capture_output=True, timeout=30,
@@ -139,8 +178,10 @@ class ReleaseTests(unittest.TestCase):
             self.assertTrue((output / "双击恢复上一版本.cmd").is_file())
             self.assertTrue((output / "版本信息.json").is_file())
             self.assertTrue((output / f"发布说明-v{VERSION}.md").is_file())
-            self.assertTrue((output / f"微信聊天导出工具-v{VERSION}-Windows.zip").is_file())
-            self.assertTrue((output / "发行包SHA256.txt").is_file())
+            self.assertTrue((output / f"wechat-chat-export-codex-v{VERSION}-Windows.zip").is_file())
+            self.assertFalse(list(output.glob("*.txt")))
+            digest = hashlib.sha512(skill_zip.read_bytes()).hexdigest()
+            self.assertIn(digest, (output / "安装工具.ps1").read_text("utf-8-sig"))
             with zipfile.ZipFile(skill_zip) as archive:
                 names = archive.namelist()
                 self.assertIn("wechat-chat-export/SKILL.md", names)
@@ -229,7 +270,7 @@ class ReleaseTests(unittest.TestCase):
             rejected = subprocess.run(
                 ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
                  "-File", str(install), "-Package", str(tampered),
-                 "-ChecksumFile", str(output / "SHA256SUMS.txt"), "-Quiet"],
+                 "-Quiet"],
                 env=env, capture_output=True, text=True, timeout=30,
             )
             self.assertNotEqual(rejected.returncode, 0)

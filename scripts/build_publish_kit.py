@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
-import json
 from pathlib import Path
 import shutil
 import tempfile
 import tomllib
 import zipfile
 
+from build_dsh import build as build_harness
 from build_release import build as build_release
 from build_release import check_release_version, copy_source_tree
 
@@ -16,20 +15,12 @@ from build_release import check_release_version, copy_source_tree
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _ignored(path: Path) -> bool:
     return "__pycache__" in path.parts or path.suffix == ".pyc"
 
 
 def _zip_tree(root: Path, destination: Path) -> None:
-    with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+    with zipfile.ZipFile(destination, "x", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
         for path in sorted(root.rglob("*")):
             if path.is_file() and not _ignored(path):
                 archive.write(path, (Path(root.name) / path.relative_to(root)).as_posix())
@@ -39,51 +30,25 @@ def build(output_parent: Path, voice_runtime: Path | None = None) -> tuple[Path,
     metadata = tomllib.loads((PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     version = metadata["project"]["version"]
     check_release_version(version)
-    kit = output_parent.resolve() / f"GitHub上传材料-v{version}"
-    if kit.exists():
-        raise FileExistsError(f"Output already exists: {kit}")
-    repository = kit / "01-仓库源码"
-    release_assets = kit / "02-Release附件"
-    copy_source_tree(repository, version)
-    release_assets.mkdir(parents=True)
-
-    with tempfile.TemporaryDirectory(prefix="wechat-publish-kit-") as temp:
-        built = build_release(Path(temp), voice_runtime)
-        bundle = next(path for path in built if path.name == f"微信聊天导出工具-v{version}-Windows.zip")
-        checksum = next(path for path in built if path.name == "发行包SHA256.txt")
-        shutil.copy2(bundle, release_assets / bundle.name)
-        shutil.copy2(checksum, release_assets / checksum.name)
-
-    shutil.copy2(
-        PROJECT_ROOT / "docs" / f"release-notes-v{version}.md",
-        kit / f"发布说明-v{version}.md",
-    )
-    shutil.copy2(
-        PROJECT_ROOT / "docs" / f"github-upload-v{version}.md",
-        kit / "上传指南.md",
-    )
-    source_hashes = {
-        path.relative_to(repository).as_posix(): _sha256(path)
-        for path in sorted(repository.rglob("*"))
-        if path.is_file() and not _ignored(path)
-    }
-    manifest = {
-        "version": version,
-        "release_asset": {
-            "file": bundle.name,
-            "size": (release_assets / bundle.name).stat().st_size,
-            "sha256": _sha256(release_assets / bundle.name),
-        },
-        "repository_file_count": len(source_hashes),
-        "repository_files_sha256": source_hashes,
-        "publish_order": ["upload_source", f"create_v{version}_tag", "publish_release"],
-    }
-    (kit / "材料清单.json").write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
-    archive = output_parent.resolve() / f"GitHub上传材料-v{version}.zip"
-    if archive.exists():
-        raise FileExistsError(f"Output already exists: {archive}")
+    kit = output_parent.resolve() / f"v{version}-upload"
+    archive = kit.with_name(kit.name + ".zip")
+    for path in (kit, archive):
+        if path.exists():
+            raise FileExistsError(f"Output already exists: {path}")
+    kit.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=kit.parent, prefix="publish-") as work:
+        staging = Path(work) / kit.name
+        copy_source_tree(staging / "01-code", version)
+        assets = staging / "02-release"
+        assets.mkdir()
+        bundle, *_ = build_release(Path(work) / "release", voice_runtime)
+        shutil.copy2(bundle, assets / bundle.name)
+        build_harness(staging / "03-harness", voice_runtime)
+        shutil.copy2(
+            PROJECT_ROOT / "docs" / f"release-notes-v{version}.md",
+            staging / "Release正文.md",
+        )
+        staging.rename(kit)
     _zip_tree(kit, archive)
     return kit, archive
 

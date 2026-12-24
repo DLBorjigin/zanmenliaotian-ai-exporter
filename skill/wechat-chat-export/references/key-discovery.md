@@ -81,7 +81,7 @@ close prompt, and waits. It must never call a process-termination API. Use
 
 After every `Weixin.exe` process exits naturally, copy the encrypted main
 database and every present `-wal`, `-shm`, or `-journal` sidecar as one snapshot.
-Publish it only when the source file set and the SHA-256 content fingerprints are
+Publish it only when the source file set and the content fingerprints are
 unchanged before and after copying and every copied fingerprint matches its
 source. Weixin 4 may retain a non-empty preallocated WAL after a clean exit; keep
 that WAL and record `wal_state: captured_stable` in the manifest. Never treat the
