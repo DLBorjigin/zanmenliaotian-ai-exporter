@@ -6,7 +6,7 @@
 
 按聊天对象和日期导出微信记录，文字、图片、语音和文件可以分开保存。
 
-**v1.0.18**　·　Windows 10 / 11 x64　·　默认本地处理
+**v1.0.19**　·　Windows 10 / 11 x64　·　默认本地处理
 
 **[下载安装包](https://github.com/DLBorjigin/zanmenliaotian-ai-exporter/releases/latest)**　·　[安装步骤](#install)　·　[第一次导出](#first-export)　·　[如何更新](#update)　·　[常见问题](#faq)　·　[反馈](#feedback)
 
@@ -18,10 +18,10 @@
 
 用电脑打开 **[下载页](https://github.com/DLBorjigin/zanmenliaotian-ai-exporter/releases/latest)**，往下翻到 **Assets（附件）**，按下表找对应的 ZIP。
 
-| 用的软件 | v1.0.18 对应的安装包 | 解压后双击 |
+| 用的软件 | v1.0.19 对应的安装包 | 解压后双击 |
 | :--- | :--- | :--- |
-| [Codex](#codex) | `wechat-chat-export-codex-v1.0.18-Windows.zip` | **双击安装.cmd** |
-| [DeepSeek Harness](#deepseek-harness) | `wechat-chat-export-dsh-v1.0.18-Windows.zip` | **start.cmd** |
+| [Codex](#codex) | `wechat-chat-export-codex-v1.0.19-Windows.zip` | **双击安装.cmd** |
+| [DeepSeek Harness](#deepseek-harness) | `wechat-chat-export-dsh-v1.0.19-Windows.zip` | **start.cmd** |
 
 如果下载页显示的版本和这里不同，也可以参考下载页的说明。
 
@@ -132,7 +132,7 @@ Harness 用户请确认已选择「微信本地导出」。如果移动过解压
 
 </details>
 
-[更多常见问题](docs/FAQ.md) · [详细使用说明](README.zh-CN.md) · [本版更新](docs/release-notes-v1.0.18.md)
+[更多常见问题](docs/FAQ.md) · [详细使用说明](README.zh-CN.md) · [本版更新](docs/release-notes-v1.0.19.md)
 
 <a name="feedback"></a>
 
