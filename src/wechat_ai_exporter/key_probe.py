@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import ctypes
 from ctypes import wintypes
 import hashlib
+import os
 from pathlib import Path
 import platform
 import re
@@ -32,6 +33,16 @@ CONFIG_CIPHER_XOR_MASK = bytes.fromhex(
 )
 EXACT_SALT_SCAN_CHUNK = 1024 * 1024
 MAX_EXACT_SALT_SCAN_BYTES = 1024 * 1024 * 1024
+KEY_STATISTIC_PATTERN = re.compile(r"key_(\d{1,20})_.+\.statistic", re.IGNORECASE)
+KEY_STATISTIC_CANDIDATE_LIMIT = 32
+V2_IMAGE_MAGIC = b"\x07\x08V2\x08\x07"
+V2_IMAGE_HEADER_SIZE = 15
+V2_IMAGE_SAMPLE_LIMIT = 8
+V2_IMAGE_SCAN_FILE_LIMIT = 4096
+V2_IMAGE_MAGICS = (
+    b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n", b"GIF8", b"BM", b"II*\x00",
+    b"wxgf", b"WXGF",
+)
 MEM_COMMIT = 0x1000
 MEM_PRIVATE = 0x20000
 MEM_MAPPED = 0x40000
@@ -79,6 +90,7 @@ EXACT_SALT_ADAPTERS = {
     (4, 1, 15, 55): "weixin-4.1.15.55-exact-salt-config",
     (4, 1, 15, 56): "weixin-4.1.15.56-exact-salt-config",
     (4, 2, 0, 53): "weixin-4.2.0.53-exact-salt-config",
+    (4, 2, 1, 57): "weixin-4.2.1.57-exact-salt-config",
 }
 READ_ONLY_PROBE_ADAPTER_NAMES = tuple(
     item.name for item in SUPPORTED_ADAPTERS
@@ -144,6 +156,150 @@ def derive_image_key(cfg_dword: int, account_identifier: str) -> tuple[bytearray
         raise ProbeError("The account configuration cannot derive an image key.")
     seed = f"{cfg_dword}{account_identifier}".encode("utf-8")
     return bytearray(hashlib.md5(seed).hexdigest()[:16].encode("ascii")), cfg_dword & 0xFF
+
+
+def _clean_account_identifier(value: str) -> str:
+    stripped = value.strip()
+    head, separator, tail = stripped.rpartition("_")
+    if separator and len(tail) == 4 and tail.isalnum():
+        return head
+    return stripped
+
+
+def _account_root_from_database(database: Path) -> Path | None:
+    try:
+        resolved = database.resolve(strict=False)
+        for parent in resolved.parents:
+            if parent.name.casefold() == "db_storage" and parent.parent.is_dir():
+                return parent.parent
+    except OSError:
+        return None
+    return None
+
+
+def _key_statistic_codes() -> list[int]:
+    appdata = os.environ.get("APPDATA")
+    if not appdata:
+        return []
+    root = Path(appdata) / "Tencent" / "xwechat"
+    try:
+        children = sorted(
+            (item for item in root.iterdir() if item.is_dir()),
+            key=lambda item: item.name.casefold(),
+        )
+    except OSError:
+        return []
+    candidates: list[Path] = []
+    for child in children:
+        candidate = child / "kvcomm"
+        if candidate.is_dir() and candidate not in candidates:
+            candidates.append(candidate)
+    for name in ("net", "net_1", "ilink"):
+        candidate = root / name / "kvcomm"
+        if candidate.is_dir() and candidate not in candidates:
+            candidates.append(candidate)
+    codes: set[int] = set()
+    for directory in candidates:
+        try:
+            entries = list(os.scandir(directory))
+        except OSError:
+            continue
+        for entry in entries:
+            if not entry.is_file():
+                continue
+            match = KEY_STATISTIC_PATTERN.fullmatch(entry.name)
+            if match is None:
+                continue
+            code = int(match.group(1))
+            if 0 < code <= 0xFFFFFFFF:
+                codes.add(code)
+    return sorted(codes)[:KEY_STATISTIC_CANDIDATE_LIMIT]
+
+
+def _v2_image_samples(account_root: Path, deadline: float) -> list[bytes]:
+    samples: list[bytes] = []
+    checked = 0
+    for name in ("cache", "msg", "resource"):
+        search_root = account_root / name
+        try:
+            if not search_root.is_dir():
+                continue
+        except OSError:
+            continue
+        for current, directories, files in os.walk(search_root):
+            directories.sort()
+            for filename in sorted(files):
+                if time.monotonic() > deadline:
+                    return samples
+                if not filename.casefold().endswith(".dat"):
+                    continue
+                checked += 1
+                try:
+                    with (Path(current) / filename).open("rb") as stream:
+                        header = stream.read(V2_IMAGE_HEADER_SIZE + 16)
+                except OSError:
+                    continue
+                if (
+                    len(header) >= V2_IMAGE_HEADER_SIZE + 16
+                    and header.startswith(V2_IMAGE_MAGIC)
+                ):
+                    samples.append(header[V2_IMAGE_HEADER_SIZE:V2_IMAGE_HEADER_SIZE + 16])
+                    if len(samples) >= V2_IMAGE_SAMPLE_LIMIT:
+                        return samples
+                if checked >= V2_IMAGE_SCAN_FILE_LIMIT:
+                    return samples
+    return samples
+
+
+def _image_key_matches(key: bytes | bytearray, samples: list[bytes]) -> bool:
+    try:
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    except ImportError:
+        return False
+    for block in samples:
+        try:
+            decryptor = Cipher(algorithms.AES(bytes(key)), modes.ECB()).decryptor()
+            plaintext = decryptor.update(block) + decryptor.finalize()
+        except (TypeError, ValueError):
+            continue
+        if plaintext.startswith(V2_IMAGE_MAGICS):
+            return True
+        if plaintext.startswith(b"RIFF") and plaintext[8:12] == b"WEBP":
+            return True
+    return False
+
+
+def _candidate_image_keys_from_key_statistics(
+    database: Path, deadline: float
+) -> Iterator[tuple[int, bytearray, int]]:
+    account_root = _account_root_from_database(database)
+    if account_root is None:
+        return
+    codes = _key_statistic_codes()
+    if not codes:
+        return
+    samples = _v2_image_samples(account_root, deadline)
+    if not samples:
+        return
+    identifiers: list[str] = []
+    for value in (account_root.name, _clean_account_identifier(account_root.name)):
+        if value and value not in identifiers:
+            identifiers.append(value)
+    seen: set[tuple[int, str]] = set()
+    for code in codes:
+        for identifier in identifiers:
+            if time.monotonic() > deadline:
+                return
+            try:
+                image_key, image_xor_key = derive_image_key(code, identifier)
+            except ProbeError:
+                continue
+            marker = (code, identifier)
+            if marker in seen or not _image_key_matches(image_key, samples):
+                wipe_key(image_key)
+                continue
+            seen.add(marker)
+            yield code, image_key, image_xor_key
 
 
 class _PROCESSENTRY32W(ctypes.Structure):
@@ -690,6 +846,13 @@ def probe_database_key(database: Path, *, authorized: bool,
                             candidate, adapter_name, pid, cfg_dword,
                             image_key=image_key, image_xor_key=image_xor_key,
                         )
+                for code, image_key, image_xor_key in (
+                    _candidate_image_keys_from_key_statistics(database, deadline)
+                ):
+                    return ProbeResult(
+                        candidate, adapter_name, pid, code,
+                        image_key=image_key, image_xor_key=image_xor_key,
+                    )
                 accepted = False
             finally:
                 if not accepted:

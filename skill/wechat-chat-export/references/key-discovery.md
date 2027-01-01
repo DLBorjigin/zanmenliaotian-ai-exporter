@@ -31,8 +31,8 @@ Weixin process, injects a library, saves a memory dump, caches the key, or print
 the account identifier.
 
 Weixin 4.1.13.12, 4.1.13.65, 4.1.15.13, 4.1.15.55, 4.1.15.56,
-and 4.2.0.53 store independent serialized key-and-salt values for individual
-WCDB databases. Its exact-version adapter locates the registered
+4.2.0.53, and 4.2.1.57 store independent serialized key-and-salt values for
+individual WCDB databases. Its exact-version adapter locates the registered
 `com.Tencent.WCDB.Config.Cipher` configuration node, decodes only its bounded
 value, matches the selected database salt, and still requires the exact target
 page-HMAC check. Do not replace this structured path with an unrestricted search
@@ -47,6 +47,14 @@ Weixin instance, so inspect the bounded known structure in each running Weixin
 PID after the exact database key is verified. Keep database-key acceptance
 independent from media-key derivation; the derived media key is accepted for an
 asset only when V2 padding and the decrypted image signature both validate.
+
+For 4.2.1.57 the legacy `global_config` memory layout is no longer used for image
+key discovery. After the target database key passes HMAC validation, a separately
+authorized image-key request may read only the numeric UIN from the bounded
+`<AppData>\Tencent\xwechat\net*\kvcomm\key_<uin>_*.statistic` file names and
+verify the derived candidate against the header of a V2 `.dat` sample under the
+selected account. Unverified candidates are rejected and no derived key is
+persisted. A missing sample or an unknown layout still stops safely.
 
 Example after explicit confirmation:
 

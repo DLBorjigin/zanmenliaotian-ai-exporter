@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import os
 from pathlib import Path
 import tempfile
 import struct
@@ -15,6 +16,7 @@ from wechat_ai_exporter.key_probe import (
     _owner_pointer_address, _version_from_module_path, EXACT_SALT_ADAPTER,
     MasterKeyAdapter, wait_for_manual_weixin_exit,
     EXACT_SALT_ADAPTERS, EXACT_SALT_CONFIG_MARKER, CONFIG_CIPHER_XOR_MASK,
+    V2_IMAGE_MAGIC, _candidate_image_keys_from_key_statistics, wipe_key,
 )
 from wechat_ai_exporter.key_validation import PAGE_SIZE, SALT_SIZE, WEIXIN4, verify_first_page
 
@@ -111,6 +113,86 @@ class KeyProbeTests(unittest.TestCase):
         self.assertEqual(len(key), 16)
         self.assertEqual(xor_key, 0x78)
         self.assertEqual((key, xor_key), derive_image_key(0x12345678, "wxid_test"))
+
+    @staticmethod
+    def _v2_sample_for_key(key: bytes) -> bytes:
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+        encryptor = Cipher(algorithms.AES(key), modes.ECB()).encryptor()
+        block = encryptor.update(b"\xff\xd8\xff" + b"\x00" * 13) + encryptor.finalize()
+        return V2_IMAGE_MAGIC + b"\x00" * 9 + block
+
+    def test_image_key_fallback_uses_verified_key_statistic(self) -> None:
+        code = 413157353
+        expected_key, expected_xor = derive_image_key(code, "wxid_test")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            account = root / "wxid_test_abcd"
+            (account / "db_storage" / "message").mkdir(parents=True)
+            (account / "cache").mkdir()
+            (account / "cache" / "sample_t.dat").write_bytes(
+                self._v2_sample_for_key(bytes(expected_key))
+            )
+            database = account / "db_storage" / "message" / "message_0.db"
+            database.write_bytes(b"x")
+            kvcomm = root / "appdata" / "Tencent" / "xwechat" / "net" / "kvcomm"
+            kvcomm.mkdir(parents=True)
+            (kvcomm / f"key_{code}_123_input.statistic").write_text("", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"APPDATA": str(root / "appdata")}):
+                found = list(_candidate_image_keys_from_key_statistics(database, 10**12))
+        self.assertEqual(len(found), 1)
+        found_code, found_key, found_xor = found[0]
+        self.assertEqual(found_code, code)
+        self.assertEqual(bytes(found_key), bytes(expected_key))
+        self.assertEqual(found_xor, expected_xor)
+        wipe_key(found_key)
+        wipe_key(expected_key)
+
+    def test_image_key_fallback_rejects_unverified_key_statistic(self) -> None:
+        code = 413157353
+        expected_key, _ = derive_image_key(code, "wxid_test")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            account = root / "wxid_test_abcd"
+            (account / "db_storage" / "message").mkdir(parents=True)
+            (account / "cache").mkdir()
+            (account / "cache" / "sample_t.dat").write_bytes(
+                self._v2_sample_for_key(bytes(expected_key))
+            )
+            database = account / "db_storage" / "message" / "message_0.db"
+            database.write_bytes(b"x")
+            kvcomm = root / "appdata" / "Tencent" / "xwechat" / "net" / "kvcomm"
+            kvcomm.mkdir(parents=True)
+            (kvcomm / f"key_{code + 1}_123_input.statistic").write_text("", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"APPDATA": str(root / "appdata")}):
+                found = list(_candidate_image_keys_from_key_statistics(database, 10**12))
+        self.assertEqual(found, [])
+        wipe_key(expected_key)
+
+    def test_exact_salt_adapter_falls_back_to_verified_key_statistic(self) -> None:
+        page, database_key = encrypted_page_for_master(bytes(range(32)))
+        captured = bytearray(database_key)
+        media_key = bytearray(b"0123456789abcdef")
+        with tempfile.TemporaryDirectory() as temp:
+            database = Path(temp) / "message.db"
+            database.write_bytes(page)
+            with mock.patch("wechat_ai_exporter.key_probe._process_ids", return_value=[123]), \
+                    mock.patch("wechat_ai_exporter.key_probe._candidate_master_keys", return_value=iter(())), \
+                    mock.patch(
+                        "wechat_ai_exporter.key_probe._candidate_wcdb_config_keys",
+                        return_value=iter((captured,)),
+                    ), mock.patch(
+                        "wechat_ai_exporter.key_probe._candidate_image_keys_from_global_config",
+                        return_value=iter(()),
+                    ), mock.patch(
+                        "wechat_ai_exporter.key_probe._candidate_image_keys_from_key_statistics",
+                        return_value=iter(((11, media_key, 11),)),
+                    ):
+                result = probe_database_key(
+                    database, authorized=True, derive_media_key=True
+                )
+        self.assertEqual(bytes(result.key), database_key)
+        self.assertIs(result.image_key, media_key)
+        self.assertEqual(result.image_xor_key, 11)
 
     def test_exact_salt_config_parser_is_database_specific(self) -> None:
         salt = bytes(range(16))

@@ -54,13 +54,21 @@ def check_release_version(version: str) -> None:
     for name, token in expected.items():
         if token not in (PROJECT_ROOT / name).read_text("utf-8-sig"):
             raise ValueError(f"{name}: missing {token}")
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", version)
+    current_key = tuple(int(part) for part in match.groups()) if match else None
     for name in current_files:
         text = (PROJECT_ROOT / name).read_text("utf-8-sig")
         versions = set(re.findall(
             r"(?<![\d.])(?:v|例如 |(?=1\.0\.))(\d+\.\d+\.\d+(?:-?(?:rc|alpha|beta|preview)[.\d]*)?)(?!\d|\.\d)",
             text, re.IGNORECASE,
         ))
-        if versions - {version}:
+        allowed = {version}
+        if current_key is not None and name == f"docs/release-notes-v{version}.md":
+            for value in versions:
+                value_match = re.match(r"(\d+)\.(\d+)\.(\d+)", value)
+                if value_match and tuple(int(part) for part in value_match.groups()) < current_key:
+                    allowed.add(value)
+        if versions - allowed:
             raise ValueError(f"{name}: check release numbers {sorted(versions)} against {version}")
 
 
@@ -176,7 +184,7 @@ def build(output: Path, voice_runtime: Path | None = None) -> list[Path]:
         "offline_archive_protection": "AES-256-GCM / Windows current-user DPAPI",
         "live_validation_scope": "prior adapter validation only",
         "voice_fix_live_validated": False,
-        "live_validated_weixin_versions": ["4.1.12.55", "4.1.13.12", "4.1.13.65", "4.1.15.13", "4.1.15.55", "4.1.15.56", "4.2.0.53"],
+        "live_validated_weixin_versions": ["4.1.12.55", "4.1.13.12", "4.1.13.65", "4.1.15.13", "4.1.15.55", "4.1.15.56", "4.2.0.53", "4.2.1.57"],
         "additional_read_only_adapters": ["4.1.10"],
     }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     privacy = output / "PRIVACY.md"
